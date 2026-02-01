@@ -1,0 +1,567 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { motion } from "framer-motion";
+import {
+  Mic,
+  Settings2,
+  Sparkles,
+  UserRound,
+  Upload,
+  Volume2,
+  TriangleAlert,
+  Shield,
+} from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { Separator } from "@/components/ui/separator";
+
+type Persona = {
+  name: string;
+  image: string;
+  description: string;
+};
+
+type Message =
+  | { id: string; role: "user"; text: string }
+  | { id: string; role: "guide"; text: string };
+
+const STORAGE_KEY = "persona";
+
+function safeParsePersona(value: string | null): Persona | null {
+  if (!value) return null;
+  try {
+    const parsed = JSON.parse(value) as Partial<Persona>;
+    if (
+      typeof parsed?.name === "string" &&
+      typeof parsed?.description === "string" &&
+      typeof parsed?.image === "string"
+    ) {
+      return {
+        name: parsed.name,
+        description: parsed.description,
+        image: parsed.image,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function uid() {
+  return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+const DEFAULT_PERSONA: Persona = {
+  name: "Guia Feminina",
+  image: "",
+  description:
+    "Voz acolhedora e firme. Linguagem direta. Faz perguntas profundas para promover reflexão, clareza emocional e autorregulação.",
+};
+
+function buildGuideResponse(persona: Persona, userText: string) {
+  const body =
+    `Respire fundo por um momento.\n\n` +
+    `Com base no que você disse, e considerando esta postura:\n` +
+    `“${persona.description}”\n\n` +
+    `Vamos com calma:\n` +
+    `• O que esse sentimento está tentando te proteger?\n` +
+    `• Onde você sente isso no corpo agora?\n` +
+    `• Se esse padrão tivesse uma origem, onde ele começou?\n\n` +
+    `Se quiser, responda só uma dessas perguntas.\n\n` +
+    `Você disse: “${userText}”`;
+
+  return `${persona.name} diz:\n\n${body}`;
+}
+
+function SupportBadge() {
+  return (
+    <div
+      className="inline-flex items-center gap-2 rounded-full border border-card-border bg-secondary/40 px-3 py-1.5 text-xs text-muted-foreground backdrop-blur"
+      data-testid="badge-purpose"
+    >
+      <Sparkles className="h-3.5 w-3.5 text-primary" strokeWidth={2.2} />
+      Auto-reflexão guiada
+      <span className="px-1.5 text-muted-foreground/60">•</span>
+      uso pessoal
+    </div>
+  );
+}
+
+export default function Home() {
+  const [persona, setPersona] = useState<Persona>(() => {
+    if (typeof window === "undefined") return DEFAULT_PERSONA;
+    return safeParsePersona(window.localStorage.getItem(STORAGE_KEY)) ??
+      DEFAULT_PERSONA;
+  });
+
+  const [panelOpen, setPanelOpen] = useState(false);
+  const [messages, setMessages] = useState<Message[]>([]);
+
+  const [recognitionSupported, setRecognitionSupported] = useState(true);
+  const [listening, setListening] = useState(false);
+
+  const recognitionRef = useRef<any>(null);
+
+  const [draftName, setDraftName] = useState(persona.name);
+  const [draftDescription, setDraftDescription] = useState(persona.description);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const SpeechRecognition =
+      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    setRecognitionSupported(Boolean(SpeechRecognition));
+  }, []);
+
+  useEffect(() => {
+    setDraftName(persona.name);
+    setDraftDescription(persona.description);
+  }, [persona.name, persona.description]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(persona));
+  }, [persona]);
+
+  const avatarUrl = useMemo(() => {
+    if (persona.image) return persona.image;
+    const svg = encodeURIComponent(`
+      <svg xmlns='http://www.w3.org/2000/svg' width='240' height='240'>
+        <defs>
+          <radialGradient id='g' cx='30%' cy='20%' r='80%'>
+            <stop offset='0%' stop-color='hsl(266 92% 72%)' stop-opacity='1'/>
+            <stop offset='55%' stop-color='hsl(255 80% 60%)' stop-opacity='0.9'/>
+            <stop offset='100%' stop-color='hsl(236 35% 7%)' stop-opacity='1'/>
+          </radialGradient>
+          <filter id='n'>
+            <feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='3'/>
+            <feColorMatrix type='saturate' values='0.7'/>
+            <feComponentTransfer>
+              <feFuncA type='table' tableValues='0 0.22'/>
+            </feComponentTransfer>
+          </filter>
+        </defs>
+        <rect width='240' height='240' fill='url(%23g)'/>
+        <rect width='240' height='240' filter='url(%23n)' opacity='.35'/>
+        <circle cx='120' cy='98' r='42' fill='rgba(255,255,255,.10)'/>
+        <path d='M56 198c18-34 44-52 64-52s46 18 64 52' fill='rgba(255,255,255,.10)'/>
+      </svg>
+    `);
+    return `data:image/svg+xml;charset=utf-8,${svg}`;
+  }, [persona.image]);
+
+  function addMessage(msg: Message) {
+    setMessages((m) => [...m, msg]);
+  }
+
+  function startListening() {
+    const SpeechRecognition =
+      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+
+    if (!SpeechRecognition) {
+      setRecognitionSupported(false);
+      return;
+    }
+
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {}
+    }
+
+    const recognition = new SpeechRecognition();
+    recognition.lang = "pt-BR";
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
+
+    recognition.onstart = () => {
+      setListening(true);
+    };
+
+    recognition.onend = () => {
+      setListening(false);
+    };
+
+    recognition.onerror = () => {
+      setListening(false);
+    };
+
+    recognition.onresult = (event: any) => {
+      const text = event?.results?.[0]?.[0]?.transcript;
+      if (!text) return;
+
+      const userMsg: Message = { id: uid(), role: "user", text };
+      addMessage(userMsg);
+
+      const guideText = buildGuideResponse(persona, text);
+      const guideMsg: Message = { id: uid(), role: "guide", text: guideText };
+      addMessage(guideMsg);
+    };
+
+    recognitionRef.current = recognition;
+    try {
+      recognition.start();
+    } catch {
+      setListening(false);
+    }
+  }
+
+  function stopListening() {
+    if (!recognitionRef.current) return;
+    try {
+      recognitionRef.current.stop();
+    } catch {}
+  }
+
+  function handleImageFile(file: File) {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === "string" ? reader.result : "";
+      setPersona((p) => ({ ...p, image: result }));
+    };
+    reader.readAsDataURL(file);
+  }
+
+  function savePersona() {
+    setPersona((p) => ({
+      ...p,
+      name: draftName.trim() || p.name,
+      description: draftDescription.trim() || p.description,
+    }));
+    setPanelOpen(false);
+  }
+
+  function resetPersona() {
+    setPersona(DEFAULT_PERSONA);
+    setPanelOpen(false);
+    setMessages([]);
+  }
+
+  return (
+    <div className="min-h-dvh bg-[radial-gradient(80rem_80rem_at_50%_-20rem,hsl(var(--primary)/0.22),transparent_60%),radial-gradient(70rem_70rem_at_10%_0rem,hsl(var(--accent)/0.16),transparent_55%),linear-gradient(to_bottom,hsl(var(--background)),hsl(var(--background)))]">
+      <div className="mx-auto max-w-6xl px-4 py-10 sm:px-6 sm:py-14">
+        <header className="flex flex-col items-center gap-5 text-center">
+          <motion.div
+            initial={{ opacity: 0, y: 14 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.45, ease: "easeOut" }}
+            className="halo"
+          >
+            <div
+              className="grain rounded-[28px] border border-card-border bg-card/60 p-6 shadow-[0_18px_50px_-28px_rgba(0,0,0,0.9)] backdrop-blur"
+              data-testid="card-hero"
+            >
+              <div className="flex flex-col items-center gap-4">
+                <div className="relative">
+                  <div className="absolute -inset-1 rounded-full bg-gradient-to-br from-primary/70 via-accent/40 to-transparent blur-md" />
+                  <img
+                    src={avatarUrl}
+                    alt={persona.name}
+                    className="relative h-24 w-24 rounded-full border border-card-border object-cover shadow-[0_10px_24px_-16px_rgba(0,0,0,0.9)]"
+                    data-testid="img-persona"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div
+                    className="mx-auto w-fit font-serif text-[28px] leading-tight text-foreground sm:text-[34px]"
+                    data-testid="text-title"
+                  >
+                    {persona.name}
+                  </div>
+                  <div
+                    className="mx-auto max-w-xl text-balance text-sm leading-relaxed text-muted-foreground sm:text-base"
+                    data-testid="text-subtitle"
+                  >
+                    Um espaço de conversa interna guiada — com voz e uma persona que você pode moldar.
+                  </div>
+                </div>
+
+                <div className="pt-1">
+                  <SupportBadge />
+                </div>
+
+                <div className="flex flex-col gap-2 sm:flex-row sm:gap-3">
+                  <Button
+                    onClick={listening ? stopListening : startListening}
+                    className="h-11 rounded-xl px-5"
+                    data-testid="button-speak"
+                  >
+                    <Mic className="mr-2 h-4 w-4" strokeWidth={2.2} />
+                    {listening ? "Parar" : "Falar"}
+                  </Button>
+
+                  <Button
+                    variant="secondary"
+                    onClick={() => setPanelOpen((v) => !v)}
+                    className="h-11 rounded-xl px-5"
+                    data-testid="button-settings"
+                  >
+                    <Settings2 className="mr-2 h-4 w-4" strokeWidth={2.2} />
+                    Configurações
+                  </Button>
+                </div>
+
+                {!recognitionSupported ? (
+                  <div
+                    className="mt-2 inline-flex max-w-xl items-start gap-2 rounded-xl border border-card-border bg-secondary/35 px-3 py-2 text-left text-xs text-muted-foreground"
+                    data-testid="status-speechunsupported"
+                  >
+                    <TriangleAlert className="mt-0.5 h-4 w-4 text-primary" strokeWidth={2.2} />
+                    Seu navegador não parece suportar reconhecimento de voz. Você ainda pode usar o app como referência visual.
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          </motion.div>
+        </header>
+
+        <main className="mt-8 grid gap-6 md:mt-10 md:grid-cols-[1fr_380px]">
+          <section className="order-2 md:order-1">
+            <Card
+              className="grain overflow-hidden border-card-border bg-card/55 shadow-[0_22px_70px_-48px_rgba(0,0,0,0.9)] backdrop-blur"
+              data-testid="card-conversation"
+            >
+              <div className="flex items-center justify-between gap-3 px-5 py-4 sm:px-6">
+                <div className="flex items-center gap-2">
+                  <Volume2 className="h-4 w-4 text-primary" strokeWidth={2.2} />
+                  <div className="text-sm font-medium" data-testid="text-conversationtitle">
+                    Conversa
+                  </div>
+                </div>
+                <div className="text-xs text-muted-foreground" data-testid="text-conversationhint">
+                  {listening ? "Estou ouvindo…" : "Toque em “Falar” quando quiser"}
+                </div>
+              </div>
+              <Separator />
+
+              <div className="space-y-4 px-5 py-5 sm:px-6">
+                {messages.length === 0 ? (
+                  <div className="rounded-2xl border border-card-border bg-secondary/30 p-5" data-testid="empty-conversation">
+                    <div className="flex items-start gap-3">
+                      <div className="mt-0.5 inline-flex h-9 w-9 items-center justify-center rounded-xl border border-card-border bg-card/60">
+                        <UserRound className="h-4 w-4 text-primary" strokeWidth={2.2} />
+                      </div>
+                      <div className="space-y-1">
+                        <div className="text-sm font-medium" data-testid="text-emptytitle">
+                          Comece com uma frase simples
+                        </div>
+                        <div className="text-sm text-muted-foreground" data-testid="text-emptydesc">
+                          Ex.: “Estou ansioso(a) com uma decisão” ou “Senti culpa hoje”.
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ) : null}
+
+                {messages.map((m, i) => (
+                  <div
+                    key={m.id}
+                    className={
+                      m.role === "user"
+                        ? "ml-auto max-w-[92%] rounded-2xl bg-primary px-4 py-3 text-[13px] leading-relaxed text-primary-foreground shadow-[0_18px_40px_-28px_rgba(0,0,0,0.9)]"
+                        : "mr-auto max-w-[92%] rounded-2xl border border-card-border bg-secondary/35 px-4 py-3 text-[13px] leading-relaxed text-foreground"
+                    }
+                    data-testid={`message-${m.role}-${i}`}
+                  >
+                    <pre className="whitespace-pre-wrap font-sans" data-testid={`text-message-${m.role}-${i}`}
+                    >
+                      {m.text}
+                    </pre>
+                  </div>
+                ))}
+              </div>
+            </Card>
+
+            <div
+              className="mt-3 flex items-start gap-2 rounded-xl border border-card-border bg-card/35 px-4 py-3 text-xs text-muted-foreground"
+              data-testid="note-disclaimer"
+            >
+              <Shield className="mt-0.5 h-4 w-4 text-primary" strokeWidth={2.2} />
+              Conteúdo para apoio pessoal e auto-reflexão. Não substitui acompanhamento profissional.
+            </div>
+          </section>
+
+          <aside className="order-1 md:order-2">
+            <Card
+              className="grain border-card-border bg-card/55 p-5 shadow-[0_22px_70px_-48px_rgba(0,0,0,0.9)] backdrop-blur"
+              data-testid="card-settings"
+            >
+              <div className="flex items-start justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="text-sm font-medium" data-testid="text-settingstitle">
+                    Personagem
+                  </div>
+                  <div className="text-xs text-muted-foreground" data-testid="text-settingsdesc">
+                    Ajuste nome, imagem e a postura/linguagem do guia.
+                  </div>
+                </div>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setPanelOpen(true)}
+                  className="rounded-xl"
+                  data-testid="button-openpanel"
+                >
+                  <Settings2 className="mr-2 h-4 w-4" strokeWidth={2.2} />
+                  Editar
+                </Button>
+              </div>
+
+              <div className="mt-5 space-y-3">
+                <div className="flex items-center gap-3">
+                  <img
+                    src={avatarUrl}
+                    alt={persona.name}
+                    className="h-12 w-12 rounded-full border border-card-border object-cover"
+                    data-testid="img-persona-small"
+                  />
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-medium" data-testid="text-personaname">
+                      {persona.name}
+                    </div>
+                    <div className="truncate text-xs text-muted-foreground" data-testid="text-personahint">
+                      {persona.description}
+                    </div>
+                  </div>
+                </div>
+
+                <Separator />
+
+                <div className="grid gap-3">
+                  <Button
+                    variant="secondary"
+                    onClick={resetPersona}
+                    className="justify-start rounded-xl"
+                    data-testid="button-reset"
+                  >
+                    <TriangleAlert className="mr-2 h-4 w-4" strokeWidth={2.2} />
+                    Restaurar padrão
+                  </Button>
+                </div>
+              </div>
+            </Card>
+          </aside>
+        </main>
+
+        {panelOpen ? (
+          <div
+            className="fixed inset-0 z-50 flex items-end justify-center bg-black/55 p-4 backdrop-blur-sm sm:items-center"
+            role="dialog"
+            aria-modal="true"
+            data-testid="modal-settings"
+          >
+            <motion.div
+              initial={{ opacity: 0, y: 18, scale: 0.98 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              transition={{ duration: 0.22, ease: "easeOut" }}
+              className="w-full max-w-xl"
+            >
+              <Card className="grain border-card-border bg-card/75 p-5 backdrop-blur" data-testid="card-modalcontent">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <div className="font-serif text-xl" data-testid="text-modaltitle">
+                      Configurar personagem
+                    </div>
+                    <div className="mt-1 text-sm text-muted-foreground" data-testid="text-modaldesc">
+                      Mantenha uma descrição clara do tom e do tipo de pergunta que você quer receber.
+                    </div>
+                  </div>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setPanelOpen(false)}
+                    className="rounded-xl"
+                    data-testid="button-closemodal"
+                  >
+                    Fechar
+                  </Button>
+                </div>
+
+                <div className="mt-5 grid gap-4">
+                  <div>
+                    <div className="mb-1.5 text-xs text-muted-foreground" data-testid="label-name">
+                      Nome da personagem
+                    </div>
+                    <Input
+                      value={draftName}
+                      onChange={(e) => setDraftName(e.target.value)}
+                      placeholder="Ex: Guia da Luz Interior"
+                      className="h-11 rounded-xl bg-secondary/35"
+                      data-testid="input-name"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="mb-1.5 text-xs text-muted-foreground" data-testid="label-image">
+                      Imagem da personagem
+                    </div>
+                    <label
+                      className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-card-border bg-secondary/30 px-4 py-3 text-sm transition hover:bg-secondary/40"
+                      data-testid="input-image"
+                    >
+                      <span className="inline-flex items-center gap-2 text-muted-foreground">
+                        <Upload className="h-4 w-4 text-primary" strokeWidth={2.2} />
+                        Enviar imagem
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (file) handleImageFile(file);
+                        }}
+                        data-testid="file-image"
+                      />
+                    </label>
+                  </div>
+
+                  <div>
+                    <div className="mb-1.5 text-xs text-muted-foreground" data-testid="label-description">
+                      Descrição da personagem
+                    </div>
+                    <Textarea
+                      value={draftDescription}
+                      onChange={(e) => setDraftDescription(e.target.value)}
+                      rows={7}
+                      placeholder="Ex: Mulher acolhedora, voz calma, firme, linguagem direta. Usa perguntas inspiradas em TCC, Jung, Psicanálise, PNL e hipnose leve para promover reflexão e autorregulação emocional."
+                      className="rounded-xl bg-secondary/35"
+                      data-testid="textarea-description"
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
+                    <Button
+                      variant="secondary"
+                      onClick={resetPersona}
+                      className="rounded-xl"
+                      data-testid="button-resetmodal"
+                    >
+                      Restaurar padrão
+                    </Button>
+                    <Button onClick={savePersona} className="rounded-xl" data-testid="button-savepersona">
+                      Salvar
+                    </Button>
+                  </div>
+
+                  <div
+                    className="rounded-xl border border-card-border bg-secondary/25 px-4 py-3 text-xs text-muted-foreground"
+                    data-testid="note-localstorage"
+                  >
+                    Dica: essas configurações ficam salvas neste navegador (armazenamento local).
+                  </div>
+                </div>
+              </Card>
+            </motion.div>
+          </div>
+        ) : null}
+
+        <footer className="mt-10 text-center text-xs text-muted-foreground" data-testid="footer-note">
+          Feito para auto-reflexão e apoio emocional (uso pessoal).
+        </footer>
+      </div>
+    </div>
+  );
+}
